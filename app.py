@@ -9,6 +9,7 @@ Keep these three files in the same folder:
 Run it on your own computer:   streamlit run app.py
 """
 
+import html
 import json
 import os
 
@@ -62,7 +63,14 @@ TEXT = {
         "download": "Download gap list (CSV)", "done_count": "Completed items",
         "gap_intro": "Unresolved items, most urgent first.",
         "no_items": "No items match these filters.",
+        "m_assessed": "Assessed", "m_gaps": "Gaps (unresolved)", "m_pending": "Not yet asked",
+        "assessed": "assessed", "completed": "completed", "gaps": "gaps",
+        "overview_note": "Completed = Satisfied or N/A. Items marked Partially satisfied or Not satisfied are gaps and appear in the Gap list tab.",
         "escalation": "Escalation trigger", "basis": "Rating basis",
+        "source_links": "Source links", "source_clause": "Source & clause",
+        "status_tip": "Set this after you and the client agree. Items marked Partially satisfied or Not satisfied go on the Gap list.",
+        "basis_tip": "The assumption behind the risk rating: a minor gap. Worse findings are handled by the escalation trigger.",
+        "escalation_tip": "If the client's answer shows this situation, treat the item as more urgent than its normal timeline.",
     },
     "ar": {
         "title": "قائمة تدقيق الأمن السيبراني",
@@ -77,7 +85,14 @@ TEXT = {
         "download": "تحميل قائمة الفجوات (CSV)", "done_count": "البنود المكتملة",
         "gap_intro": "البنود غير المستوفاة، مرتبة من الأكثر استعجالاً.",
         "no_items": "لا توجد بنود تطابق هذه الخيارات.",
+        "m_assessed": "تم تقييمها", "m_gaps": "الفجوات (غير المستوفاة)", "m_pending": "لم يُسأل بعد",
+        "assessed": "تم تقييمها", "completed": "مكتملة", "gaps": "فجوات",
+        "overview_note": "المكتمل = مستوفى أو لا ينطبق. البنود «مستوفى جزئياً» و«غير مستوفى» تُعد فجوات وتظهر في تبويب قائمة الفجوات.",
         "escalation": "شرط التصعيد", "basis": "أساس التقييم",
+        "source_links": "روابط المصدر", "source_clause": "المصدر ونص البند",
+        "status_tip": "حدد الحالة بعد الاتفاق مع العميل. البنود «مستوفى جزئياً» و«غير مستوفى» تظهر في قائمة الفجوات.",
+        "basis_tip": "الافتراض الذي بُني عليه تقييم الخطورة، وهو وجود قصور بسيط. الحالات الأسوأ تُعالج عبر شرط التصعيد.",
+        "escalation_tip": "إذا كشفت إجابة العميل عن هذه الحالة، فعامل البند بإلحاح أكبر من مهلته المعتادة.",
     },
 }
 
@@ -152,19 +167,32 @@ def localize(df, lang):
     return out
 
 
+def tip_label(label, tip):
+    """Bold label that shows a tooltip when the mouse hovers over it."""
+    return (f'<b title="{html.escape(tip)}" style="cursor:help; border-bottom:1px dotted gray;">'
+            f"{html.escape(label)}</b>")
+
+
 def bullets(text):
     """Turn 'a | b | c' into a markdown bullet list."""
     parts = [p.strip() for p in text.split("|") if p.strip()]
     return "\n".join(f"- {p}" for p in parts)
 
 
+def status_counts(df, statuses):
+    """Count items by state: total, not yet asked, completed (Satisfied / N/A), gaps."""
+    states = [statuses.get(i, STATUSES[0]) for i in df["item_id"]]
+    return {
+        "total": len(states),
+        "pending": sum(x == STATUSES[0] for x in states),
+        "done": sum(x in DONE_STATUSES for x in states),
+        "gaps": sum(x in GAP_STATUSES for x in states),
+    }
+
+
 def progress_by_section(df, statuses):
-    rows = []
-    for section in df["section"].unique():
-        ids = df.loc[df["section"] == section, "item_id"]
-        done = sum(statuses.get(i, STATUSES[0]) in DONE_STATUSES for i in ids)
-        rows.append((section, done, len(ids)))
-    return rows
+    return [(section, status_counts(df[df["section"] == section], statuses))
+            for section in df["section"].unique()]
 
 
 def build_gap_list(df, statuses):
@@ -227,9 +255,11 @@ def render_item(row, lang, T):
         st.markdown(bullets(get_text(row, "action_items", lang)))
         st.markdown(f"**{T['why']}**  \n{get_text(row, 'justification', lang)}")
         if row.get("rating_basis", ""):
-            st.markdown(f"**{T['basis']}:** {row['rating_basis']}")
+            st.markdown(f"{tip_label(T['basis'], T['basis_tip'])}: {html.escape(row['rating_basis'])}",
+                        unsafe_allow_html=True)
         if row.get("escalation_trigger", ""):
-            st.markdown(f"**{T['escalation']}:** {row['escalation_trigger']}")
+            st.markdown(f"{tip_label(T['escalation'], T['escalation_tip'])}: {html.escape(row['escalation_trigger'])}",
+                        unsafe_allow_html=True)
 
         if row.get("evidence_to_request", ""):
             st.markdown(f"**{T['evidence']}:** {row['evidence_to_request']}")
@@ -240,7 +270,7 @@ def render_item(row, lang, T):
         excerpt = row.get("clause_excerpt", "")
         link = row.get("reference_link", "")
         if excerpt or link:
-            with st.popover(T["source"]):
+            with st.popover(T["source_clause"] if excerpt else T["source_links"]):
                 if excerpt:
                     st.markdown(f"> {excerpt}")
                 links = [x.strip() for x in link.split("|") if x.strip()]
@@ -251,7 +281,7 @@ def render_item(row, lang, T):
         st.selectbox(
             T["status"], STATUSES, key=key,
             format_func=lambda s: show(s, lang),
-            on_change=on_status_change, args=(item_id,),
+            on_change=on_status_change, args=(item_id,), help=T["status_tip"],
         )
 
 
@@ -312,11 +342,20 @@ def main():
 
     # --- tab 1: overview ---
     with tab_overview:
-        done = sum(statuses.get(i, STATUSES[0]) in DONE_STATUSES for i in df["item_id"])
-        st.metric(T["done_count"], f"{done} / {len(df)}")
-        for section, d, n in progress_by_section(df, statuses):
-            st.markdown(f"**{labels[section]}** — {d}/{n}")
-            st.progress(d / n if n else 0.0)
+        total = status_counts(df, statuses)
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric(T["m_assessed"], f"{total['total'] - total['pending']} / {total['total']}")
+        m2.metric(T["done_count"], f"{total['done']} / {total['total']}")
+        m3.metric(T["m_gaps"], total["gaps"])
+        m4.metric(T["m_pending"], total["pending"])
+        st.caption(T["overview_note"])
+        for section, c in progress_by_section(df, statuses):
+            assessed = c["total"] - c["pending"]
+            st.markdown(
+                f"**{labels[section]}** — {T['assessed']} {assessed}/{c['total']} · "
+                f"{T['completed']} {c['done']} · {T['gaps']} {c['gaps']}"
+            )
+            st.progress(assessed / c["total"] if c["total"] else 0.0)
 
     # --- tab 2: checklist ---
     with tab_checklist:
